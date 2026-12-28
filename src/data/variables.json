@@ -478,7 +478,7 @@
       "type": "demographics",
       "source": "tbl_misrot27_21",
       "notebook": "strategy_4_creates_variables_2.ipynb",
-      "logic": "Count of individual IDs (MisparTeudatZehut_fic) grouped by firm_id. Gives the number of employees in each firm for that year. Used to distinguish small firms (<20) from large firms for profit distribution.",
+      "logic": "Count of individual IDs (MisparTeudatZehut_fic) grouped by firm_id. Gives the number of employees in each firm for that year. Was used to distinguish small firms (<20) from large firms in profits_5_s4; the current profit variables have no small-firm rule.",
       "inputs": [
         "firm_id",
         "MisparTeudatZehut_fic"
@@ -683,17 +683,18 @@
     },
     {
       "name": "benefits_1_allocated_s4",
-      "definition": "Allocated benefits: 14% of firm labor costs distributed by wage share",
+      "definition": "Allocated benefits: 14% of firm labor costs distributed by wage share (industry rate for workers without a firm ID)",
       "type": "benefits",
       "source": "tbl_misrot27_21, firm data",
       "notebook": "strategy_4_creates_variables_2.ipynb",
-      "logic": "14% of labor_costs_leep distributed to workers according to their wage share within the firm (wages_s2 / sum of firm wages).",
+      "logic": "Workers with a firm ID (koteret_mis_tik_fic): 14% of their firm's labor_costs_leep, distributed by wage share within the firm (wages_s2 / sum of firm wages). Workers without a firm ID: own wages_s2 × the benefits rate of their industry (pseudo_firm2), where the rate = 14% of the labor costs of all firms with an ID in that industry and year / the wages of those firms. Each firm is counted once and belongs to one industry (its first non-missing pseudo_firm2); firms with no wages are excluded from the rate, and missing labor costs count as 0. Workers with neither a firm ID nor an industry get 0. labor_costs_leep is not available for 2004, 2005 and 2022, so the variable is 0 in those years. The industry rate was approved by Tali, Dec 2026; it replaces a version in which all workers without a firm ID in an industry shared the labor costs of a single firm.",
       "inputs": [
         "labor_costs_leep",
         "wages_s2",
-        "firm_id"
+        "koteret_mis_tik_fic",
+        "pseudo_firm2"
       ],
-      "code": "df['labor_costs_leep'] = df['labor_costs_leep'].fillna(0)\nlabor_costs_14_pct = df['labor_costs_leep'] * 0.14\n\ndf['benefits_1_allocated_s4'] = 0\n\nsum_wages = df.groupby('firm_id')[\n    'wages_s2'\n].transform('sum')\n\ndf['wage_share'] = df['wages_s2'] / sum_wages\n\ndf['benefits_1_allocated_s4'] = (\n    df['wage_share'] * labor_costs_14_pct\n)\ndf = df.drop(['wage_share'], axis=1)\ndf['benefits_1_allocated_s4'] = (\n    df['benefits_1_allocated_s4'].fillna(0)\n)"
+      "code": "# Create 'benefits_1_allocated_s4'\ndf['labor_costs_leep'] = df['labor_costs_leep'].fillna(0)\nw = df['wages_s2'].fillna(0).astype('float64')\nfirm = df['koteret_mis_tik_fic']\nhas_id = firm.notna()\n\n# Workers with firm ID: 14% of their firm's labor costs, by wage share (as before)\nsum_wages = w.groupby(firm, observed=True).transform('sum')\nwage_share = (w / sum_wages.where(sum_wages > 0)).fillna(0)\ndf['benefits_1_allocated_s4'] = wage_share * df['labor_costs_leep'] * 0.14\n\n# Workers without firm ID: own wage x the benefits rate of their industry\n# (the rate is built only from firms with ID, each firm counted once,\n#  with one industry per firm: its first non-missing pseudo_firm2)\nind = df['pseudo_firm2'].groupby(firm, observed=True).transform('first')\nfirms = pd.DataFrame({'firm': firm, 'ind': ind,\n                      'costs': df['labor_costs_leep'], 'wages': sum_wages})\nfirms = firms[has_id & (sum_wages > 0)].drop_duplicates('firm')\nind_sums = firms.groupby('ind', observed=True)[['costs', 'wages']].sum()\nrate = ind_sums['costs'] * 0.14 / ind_sums['wages']\nworker_rate = df['pseudo_firm2'].map(rate).astype('float64').fillna(0)\ndf.loc[~has_id, 'benefits_1_allocated_s4'] = w[~has_id] * worker_rate[~has_id]"
     },
     {
       "name": "benefits_2_s4",
@@ -725,11 +726,14 @@
       "name": "profits_mirsham",
       "definition": "Firm-level undistributed profit (profit not paid out as dividends), before corporate tax",
       "type": "capital",
-      "source": "D:\\Talik\\firm_data_all_profits (merged in via worker_firm_plus_{year}.pkl)",
-      "notebook": null,
-      "logic": "Built outside this project; construction code not available. Definition (undistributed, pre-tax profit) confirmed by Tali, Oct 2026. Merged to workers by koteret_mis_tik_fic, or by pseudo_firm2 where the firm ID is missing, and year; when several records match, the highest profits_mirsham is kept. Arrives in worker_firm_plus_{year}.pkl; missing values set to 0 before use. Allocated to individuals in profits_5_s4 and profits_6_s4.",
-      "inputs": [],
-      "code": "# External input — construction code is on the CBS server and was not exported\ndf_workplace = pd.read_pickle(f\"D:\\\\Tom\\\\strategy_4\\\\worker_firm_plus_{year}.pkl\")\ndf = df.merge(df_workplace, on=['MisparTeudatZehut_fic', 'shana'], how='left')\ndf['profits_mirsham'] = df['profits_mirsham'].fillna(0)",
+      "source": "D:\\Talik\\firm_data_all_profits",
+      "notebook": "strategy_4_prepare_files.ipynb",
+      "logic": "Built outside this project; its own construction code is not available. Definition (undistributed, pre-tax profit) confirmed by Tali, Oct 2026. Merged to workers by year: workers with a firm ID get their own firm's value (by koteret_mis_tik_fic); workers without one get the mean across the firms in their industry (pseudo_firm2). Saved in worker_firm_plus_{year}.pkl; missing values set to 0 before use. Allocated to individuals in profits_7_s4 and profits_8_s4, which do not use the industry mean: for workers without a firm ID they use the total profits of the industry's firms.",
+      "inputs": [
+        "koteret_mis_tik_fic",
+        "pseudo_firm2"
+      ],
+      "code": "# External input: only the merge to workers is shown (strategy_4_prepare_files)\nprofits_df = pd.read_stata(r\"D:\\Talik\\firm_data_all_profits.dta\")\nprofits_df['pseudo_firm2'] = profits_df['Anafkalkali_2_n']\n\n# Workers with a firm ID: their own firm's value\nmerge_koteret = df_with_koteret.merge(\n    profits_df,\n    left_on=['koteret_mis_tik_fic', 'control_shana_shotef'],\n    right_on=['koteret_mis_tik_fic', 'shana'],\n    how='left',\n    suffixes=('', '_profits')\n)\n\n# Workers without a firm ID: the mean of the firms in their industry\nprofits_df_cleaned = profits_df.groupby(['shana', 'pseudo_firm2']).agg({\n    'profits_mirsham': 'mean',\n    **{col: 'first' for col in profits_df.columns\n       if col not in ['shana', 'pseudo_firm2', 'profits_mirsham']}\n}).reset_index()\n\nmerge_pseudo = df_without_koteret.merge(\n    profits_df_cleaned,\n    left_on=['pseudo_firm2', 'control_shana_shotef'],\n    right_on=['pseudo_firm2', 'shana'],\n    how='left',\n    suffixes=('', '_profits')\n)\n\nreal_final_df = pd.concat([merge_koteret, merge_pseudo], ignore_index=True)\n\n# In strategy_4_creates_variables_1 and _2, after merging to the main file:\ndf['profits_mirsham'] = df['profits_mirsham'].fillna(0)",
       "tag": "external input"
     },
     {
@@ -738,14 +742,15 @@
       "type": "capital",
       "source": "firm data",
       "notebook": "strategy_4_creates_variables_2.ipynb",
-      "logic": "For firms with 20+ workers: profits distributed to top 10% earners by wage share. For firms <20: distributed equally. Self-owned income subtracted.",
+      "logic": "No longer created (Dec 2026); replaced by profits_8_s4. Previous construction: For firms with 20+ workers: profits distributed to top 10% earners by wage share. For firms <20: distributed equally. Self-owned income subtracted.",
       "inputs": [
         "profits_mirsham",
         "wages_s2",
         "firm_id",
         "selfowned_income_s2"
       ],
-      "code": "df['firm_size'] = df.groupby('firm_id')[\n    'MisparTeudatZehut_fic'\n].transform('count')\n\nsmall_firm_mask = df['firm_size'] < 20\n\ndf['wage_percentile'] = df.groupby('firm_id')[\n    'wages_s2'\n].transform(lambda x: x.rank(pct=True))\n\ntop_10_mask = (\n    (df['wage_percentile'] >= 0.9)\n    & (~small_firm_mask)\n)\n\ndf['profits_5_s4'] = 0\n\n# Large firms: top 10% by wage share\nsum_top_wages = df[top_10_mask].groupby(\n    'firm_id'\n)['wages_s2'].transform('sum')\ndf.loc[top_10_mask, 'wage_share'] = (\n    df.loc[top_10_mask, 'wages_s2']\n    / sum_top_wages\n)\ndf.loc[top_10_mask, 'profits_5_s4'] = (\n    df.loc[top_10_mask, 'wage_share']\n    * df.loc[top_10_mask, 'profits_mirsham']\n)\n\n# Small firms: equal distribution\ndf.loc[small_firm_mask, 'profits_5_s4'] = (\n    df.loc[small_firm_mask, 'profits_mirsham']\n    / df.loc[small_firm_mask, 'firm_size']\n)\n\ndf['profits_5_s4'] = (\n    df['profits_5_s4']\n    - df['selfowned_income_s2'].fillna(0)\n)\ndf['profits_5_s4'] = df['profits_5_s4'].fillna(0)"
+      "code": "df['firm_size'] = df.groupby('firm_id')[\n    'MisparTeudatZehut_fic'\n].transform('count')\n\nsmall_firm_mask = df['firm_size'] < 20\n\ndf['wage_percentile'] = df.groupby('firm_id')[\n    'wages_s2'\n].transform(lambda x: x.rank(pct=True))\n\ntop_10_mask = (\n    (df['wage_percentile'] >= 0.9)\n    & (~small_firm_mask)\n)\n\ndf['profits_5_s4'] = 0\n\n# Large firms: top 10% by wage share\nsum_top_wages = df[top_10_mask].groupby(\n    'firm_id'\n)['wages_s2'].transform('sum')\ndf.loc[top_10_mask, 'wage_share'] = (\n    df.loc[top_10_mask, 'wages_s2']\n    / sum_top_wages\n)\ndf.loc[top_10_mask, 'profits_5_s4'] = (\n    df.loc[top_10_mask, 'wage_share']\n    * df.loc[top_10_mask, 'profits_mirsham']\n)\n\n# Small firms: equal distribution\ndf.loc[small_firm_mask, 'profits_5_s4'] = (\n    df.loc[small_firm_mask, 'profits_mirsham']\n    / df.loc[small_firm_mask, 'firm_size']\n)\n\ndf['profits_5_s4'] = (\n    df['profits_5_s4']\n    - df['selfowned_income_s2'].fillna(0)\n)\ndf['profits_5_s4'] = df['profits_5_s4'].fillna(0)",
+      "tag": "replaced"
     },
     {
       "name": "firm_positive_income_property_workers_history",
@@ -753,7 +758,7 @@
       "type": "capital",
       "source": "firm data",
       "notebook": "workers_in_a_firm_positive_property_income_s3.ipynb",
-      "logic": "Precomputed pickle built once across all years (2004-2021). For each year, loads strategy_4_{year}.pkl, builds firm_id (koteret_mis_tik_fic coalesced with pseudo_firm2), keeps only rows with property_income_s3 > 0, and records the latest year each worker appears at each firm. Structure: {firm_id: {worker_id: last_year_observed}}. Consumed by create_profits_6_s4 to identify former workers with positive property income who are still in the dataset. Note: saved by the source notebook as firm_positive_property_income_workers_history_complete.pkl and loaded downstream (renamed) as firm_positive_income_property_workers_history.pkl.",
+      "logic": "Precomputed pickle built once across all years (2004-2021). For each year, loads strategy_4_{year}.pkl, builds firm_id (koteret_mis_tik_fic coalesced with pseudo_firm2), keeps only rows with property_income_s3 > 0, and records the latest year each worker appears at each firm. Structure: {firm_id: {worker_id: last_year_observed}}. Consumed by create_profits_6_s4 to identify former workers with positive property income who are still in the dataset. Note: saved by the source notebook as firm_positive_property_income_workers_history_complete.pkl and loaded downstream (renamed) as firm_positive_income_property_workers_history.pkl. Used only for profits_6_s4, which is no longer created (Dec 2026).",
       "inputs": [
         "property_income_s3",
         "koteret_mis_tik_fic",
@@ -769,7 +774,7 @@
       "type": "capital",
       "source": "firm data",
       "notebook": "strategy_4_creates_variables_2.ipynb",
-      "logic": "Distributed to current workers with property_income_s3 > 0 and former workers with positive property income history (firm_positive_income_property_workers_history). Profits split equally among eligible workers per firm. Self-owned income subtracted.",
+      "logic": "No longer created (Dec 2026); replaced by profits_7_s4. Previous construction: Distributed to current workers with property_income_s3 > 0 and former workers with positive property income history (firm_positive_income_property_workers_history). Profits split equally among eligible workers per firm. Self-owned income subtracted.",
       "inputs": [
         "profits_mirsham",
         "firm_id",
@@ -777,7 +782,42 @@
         "property_income_s3",
         "firm_positive_income_property_workers_history"
       ],
-      "code": "def create_profits_6_s4(df_year, firm_positive_income_property_workers_history, year, show_stats=True):\n    \"\"\"\n    Distribute firm profits among:\n    1. Current workers with positive property income (property_income_s3 > 0)\n    2. Former workers with positive property income who are still in the dataset\n    \"\"\"\n\n    # Create a copy and initialize the profits column\n    df = df_year.copy()\n    df['profits_6_s4'] = 0\n\n    # Create a lookup from worker_id to dataframe index\n    worker_indices = df.reset_index().set_index('MisparTeudatZehut_fic')['index'].to_dict()\n\n    # Pre-filter historical workers - extract only those in the current dataset\n    present_historical_workers = {}\n    for firm_id, workers_dict in firm_positive_income_property_workers_history.items():\n        present_workers = {w for w, y in workers_dict.items()\n                           if y < year and w in worker_indices}\n        if present_workers:\n            present_historical_workers[firm_id] = present_workers\n\n    # Pre-compute firm profits dictionary and pre-filter valid firms\n    valid_firms_mask = ~df['firm_id'].isna()\n    firms_df = df[valid_firms_mask].drop_duplicates('firm_id')[['firm_id', 'profits_mirsham']]\n    valid_profits_mask = ~firms_df['profits_mirsham'].isna() & (firms_df['profits_mirsham'] > 0)\n    firms_df = firms_df[valid_profits_mask]\n\n    # If no valid firms with profits, return early\n    if firms_df.empty:\n        return df\n\n    # Convert to dictionary for faster lookups\n    valid_firm_profits = firms_df.set_index('firm_id')['profits_mirsham'].to_dict()\n\n    # Create dictionary to track eligible workers by firm\n    eligible_workers_by_firm = {}\n\n    # Initialize counters for statistics:\n    stats = {\n        'current_workers_with_property_income': 0,\n        'historical_workers_with_property_income': 0\n    }\n\n    # 1. Process current workers with positive property income\n    current_property_income_mask = df['property_income_s3'] > 0\n    current_workers_with_property_income = df[current_property_income_mask]\n\n    # Group them by firm\n    current_workers_grouped = current_workers_with_property_income.groupby('firm_id')\n\n    for firm_id, group in current_workers_grouped:\n        if firm_id in valid_firm_profits:\n            if firm_id not in eligible_workers_by_firm:\n                eligible_workers_by_firm[firm_id] = set()\n\n            current_property_income_workers = set(group['MisparTeudatZehut_fic'])\n            eligible_workers_by_firm[firm_id].update(current_property_income_workers)\n\n            # Update statistics\n            stats['current_workers_with_property_income'] += len(current_property_income_workers)\n\n    # 2. Process historical workers with positive property income\n    for firm_id, historical_workers in present_historical_workers.items():\n        if firm_id in valid_firm_profits:\n            if firm_id not in eligible_workers_by_firm:\n                eligible_workers_by_firm[firm_id] = set()\n\n            # Count historical workers before adding to eligible\n            previous_count = len(eligible_workers_by_firm[firm_id])\n\n            # Add historical workers to eligible workers for this firm\n            eligible_workers_by_firm[firm_id].update(historical_workers)\n\n            # How many new workers were actually added (accounting for overlaps)\n            added_count = len(eligible_workers_by_firm[firm_id]) - previous_count\n            stats['historical_workers_with_property_income'] += added_count\n\n    if show_stats:\n        print(f\"\nWorkers added to profit distribution in {year}\")\n        print(f\"  Current workers with property income: {stats['current_workers_with_property_income']}\")\n        print(f\"  Historical workers with property income: {stats['historical_workers_with_property_income']}\")\n        print(f\"  Total workers eligible: {stats['current_workers_with_property_income'] + stats['historical_workers_with_property_income']}\")\n\n    # Create consolidated dictionary for profit distribution\n    profit_distribution = {}\n\n    # 3. Distribute profits based on the consolidated eligible workers\n    for firm_id, eligible_workers in eligible_workers_by_firm.items():\n        if firm_id in valid_firm_profits and eligible_workers:\n            profit_per_worker = valid_firm_profits[firm_id] / len(eligible_workers)\n\n            for worker_id in eligible_workers:\n                if worker_id not in profit_distribution:\n                    profit_distribution[worker_id] = 0\n                profit_distribution[worker_id] += profit_per_worker\n\n    # Convert profit_distribution to a Series aligned with DataFrame indices\n    index_profit_map = {worker_indices[worker_id]: profit\n                        for worker_id, profit in profit_distribution.items()}\n\n    # Apply updates\n    if index_profit_map:\n        profit_series = pd.Series(index_profit_map, dtype=float)\n        df.loc[profit_series.index, 'profits_6_s4'] = profit_series\n\n    return df\n\n\n# --- Called per year inside the main variable-creation loop ---\ndf = create_profits_6_s4(df, firm_positive_income_property_workers_history, year_int)\n\ndf['profits_6_s4'] = df['profits_6_s4'] - df['selfowned_income_s2'].fillna(0)\ndf['profits_6_s4'] = df['profits_6_s4'].fillna(0)"
+      "code": "def create_profits_6_s4(df_year, firm_positive_income_property_workers_history, year, show_stats=True):\n    \"\"\"\n    Distribute firm profits among:\n    1. Current workers with positive property income (property_income_s3 > 0)\n    2. Former workers with positive property income who are still in the dataset\n    \"\"\"\n\n    # Create a copy and initialize the profits column\n    df = df_year.copy()\n    df['profits_6_s4'] = 0\n\n    # Create a lookup from worker_id to dataframe index\n    worker_indices = df.reset_index().set_index('MisparTeudatZehut_fic')['index'].to_dict()\n\n    # Pre-filter historical workers - extract only those in the current dataset\n    present_historical_workers = {}\n    for firm_id, workers_dict in firm_positive_income_property_workers_history.items():\n        present_workers = {w for w, y in workers_dict.items()\n                           if y < year and w in worker_indices}\n        if present_workers:\n            present_historical_workers[firm_id] = present_workers\n\n    # Pre-compute firm profits dictionary and pre-filter valid firms\n    valid_firms_mask = ~df['firm_id'].isna()\n    firms_df = df[valid_firms_mask].drop_duplicates('firm_id')[['firm_id', 'profits_mirsham']]\n    valid_profits_mask = ~firms_df['profits_mirsham'].isna() & (firms_df['profits_mirsham'] > 0)\n    firms_df = firms_df[valid_profits_mask]\n\n    # If no valid firms with profits, return early\n    if firms_df.empty:\n        return df\n\n    # Convert to dictionary for faster lookups\n    valid_firm_profits = firms_df.set_index('firm_id')['profits_mirsham'].to_dict()\n\n    # Create dictionary to track eligible workers by firm\n    eligible_workers_by_firm = {}\n\n    # Initialize counters for statistics:\n    stats = {\n        'current_workers_with_property_income': 0,\n        'historical_workers_with_property_income': 0\n    }\n\n    # 1. Process current workers with positive property income\n    current_property_income_mask = df['property_income_s3'] > 0\n    current_workers_with_property_income = df[current_property_income_mask]\n\n    # Group them by firm\n    current_workers_grouped = current_workers_with_property_income.groupby('firm_id')\n\n    for firm_id, group in current_workers_grouped:\n        if firm_id in valid_firm_profits:\n            if firm_id not in eligible_workers_by_firm:\n                eligible_workers_by_firm[firm_id] = set()\n\n            current_property_income_workers = set(group['MisparTeudatZehut_fic'])\n            eligible_workers_by_firm[firm_id].update(current_property_income_workers)\n\n            # Update statistics\n            stats['current_workers_with_property_income'] += len(current_property_income_workers)\n\n    # 2. Process historical workers with positive property income\n    for firm_id, historical_workers in present_historical_workers.items():\n        if firm_id in valid_firm_profits:\n            if firm_id not in eligible_workers_by_firm:\n                eligible_workers_by_firm[firm_id] = set()\n\n            # Count historical workers before adding to eligible\n            previous_count = len(eligible_workers_by_firm[firm_id])\n\n            # Add historical workers to eligible workers for this firm\n            eligible_workers_by_firm[firm_id].update(historical_workers)\n\n            # How many new workers were actually added (accounting for overlaps)\n            added_count = len(eligible_workers_by_firm[firm_id]) - previous_count\n            stats['historical_workers_with_property_income'] += added_count\n\n    if show_stats:\n        print(f\"\nWorkers added to profit distribution in {year}\")\n        print(f\"  Current workers with property income: {stats['current_workers_with_property_income']}\")\n        print(f\"  Historical workers with property income: {stats['historical_workers_with_property_income']}\")\n        print(f\"  Total workers eligible: {stats['current_workers_with_property_income'] + stats['historical_workers_with_property_income']}\")\n\n    # Create consolidated dictionary for profit distribution\n    profit_distribution = {}\n\n    # 3. Distribute profits based on the consolidated eligible workers\n    for firm_id, eligible_workers in eligible_workers_by_firm.items():\n        if firm_id in valid_firm_profits and eligible_workers:\n            profit_per_worker = valid_firm_profits[firm_id] / len(eligible_workers)\n\n            for worker_id in eligible_workers:\n                if worker_id not in profit_distribution:\n                    profit_distribution[worker_id] = 0\n                profit_distribution[worker_id] += profit_per_worker\n\n    # Convert profit_distribution to a Series aligned with DataFrame indices\n    index_profit_map = {worker_indices[worker_id]: profit\n                        for worker_id, profit in profit_distribution.items()}\n\n    # Apply updates\n    if index_profit_map:\n        profit_series = pd.Series(index_profit_map, dtype=float)\n        df.loc[profit_series.index, 'profits_6_s4'] = profit_series\n\n    return df\n\n\n# --- Called per year inside the main variable-creation loop ---\ndf = create_profits_6_s4(df, firm_positive_income_property_workers_history, year_int)\n\ndf['profits_6_s4'] = df['profits_6_s4'] - df['selfowned_income_s2'].fillna(0)\ndf['profits_6_s4'] = df['profits_6_s4'].fillna(0)",
+      "tag": "replaced"
+    },
+    {
+      "name": "profits_7_s4",
+      "definition": "Distributed firm profits (current workers with positive property income, by wage share)",
+      "type": "capital",
+      "source": "firm data",
+      "notebook": "strategy_4_creates_variables_2.ipynb",
+      "logic": "Each firm's profits are distributed among its current workers with property_income_s3 > 0, by their wage share within that group. Only profits_mirsham > 0 is distributed, there is no small-firm rule, and former workers are not included. Workers without a firm ID are treated as working for their whole industry (pseudo_firm2): industry profits × own wage / wages of the industry's property-income workers, both taken from the firms with an ID in that industry and year. Industry profits include only firms that have property-income workers with wages, each firm counted once. Workers with neither a firm ID nor an industry get 0. Finally, selfowned_income_s2 is subtracted, only from workers who received profits, so the result can be negative. Definition decided by Tali, Dec 2026. Replaces profits_6_s4. The code creates profits_7_s4 and profits_8_s4 together.",
+      "inputs": [
+        "profits_mirsham",
+        "wages_s2",
+        "property_income_s3",
+        "selfowned_income_s2",
+        "koteret_mis_tik_fic",
+        "pseudo_firm2"
+      ],
+      "code": "PROFIT_COLS = ['profits_7_s4', 'profits_8_s4']\n\ndef safe_div(a, b):\n    \"\"\"a / b, with 0 where b is 0 or missing.\"\"\"\n    return (a / b.replace(0, np.nan)).fillna(0)\n\ndef create_profits_current_s4(df_year, year, show_stats=True):\n\n    df = df_year.copy()\n\n    w         = df['wages_s2'].fillna(0)\n    has_prop  = df['property_income_s3'].fillna(0) > 0\n    has_id    = df['koteret_mis_tik_fic'].notna()\n    is_pseudo = ~has_id & df['pseudo_firm2'].notna()\n\n    # Firm profits: positive only\n    P = df['profits_mirsham'].fillna(0)\n    P = P.where(P > 0, 0)\n\n    # -----------------------------------------------------------------\n    # 1. Workers WITH firm ID - distribute their own firm's profits\n    #    (grouped by koteret_mis_tik_fic, not firm_id, so pseudo codes\n    #     can never mix with real firm IDs)\n    # -----------------------------------------------------------------\n    firm = df['koteret_mis_tik_fic']\n\n    # profits_7_s4: all property-income workers, wage share within the group\n    w_prop      = w.where(has_prop, 0)\n    firm_w_prop = w_prop.groupby(firm).transform('sum')\n    real_7 = (P * safe_div(w, firm_w_prop)).where(has_prop, 0)\n\n    # profits_8_s4: top 10% earners among property-income workers\n    pct = pd.Series(np.nan, index=df.index)\n    prop_rows = has_prop & has_id\n    pct[prop_rows] = (w[prop_rows]\n                      .groupby(firm[prop_rows])\n                      .rank(pct=True, method='max'))\n    is_top = prop_rows & (pct >= 0.9)\n    w_top      = w.where(is_top, 0)\n    firm_w_top = w_top.groupby(firm).transform('sum')\n    real_8 = (P * safe_div(w, firm_w_top)).where(is_top, 0)\n\n    # -----------------------------------------------------------------\n    # 2. The industry as the firm of workers without firm ID\n    #    (built from firms WITH ID; each firm's profit counted once)\n    # -----------------------------------------------------------------\n    ind = df['pseudo_firm2']\n    # one industry per firm (its first non-missing pseudo_firm2), for all its workers\n    ind = ind.groupby(firm).transform('first').where(has_id, ind)\n    firms = pd.DataFrame({\n        'koteret': firm, 'ind': ind, 'P': P, 'w_prop': firm_w_prop,\n    })[has_id].drop_duplicates('koteret')\n\n    # Profit of the \"industry firm\": firms that have property-income workers\n    ind_profit = firms[firms['w_prop'] > 0].groupby('ind')['P'].sum()\n\n    # profits_7_s4: share of the industry's property-income wages\n    ind_w_prop = w[prop_rows].groupby(ind[prop_rows]).sum()\n    rate_7 = safe_div(ind_profit, ind_w_prop)\n    pseudo_7 = (w * ind.map(rate_7)).fillna(0).where(has_prop, 0)\n\n    # profits_8_s4: top 10% of the industry's property-income workers\n    ind_cutoff = w[prop_rows].groupby(ind[prop_rows]).quantile(0.9)\n    in_ind_top = prop_rows & (w >= ind.map(ind_cutoff))\n    ind_w_top  = w[in_ind_top].groupby(ind[in_ind_top]).sum()\n    rate_8 = safe_div(ind_profit, ind_w_top)\n    pseudo_is_top = has_prop & (w >= ind.map(ind_cutoff))\n    pseudo_8 = (w * ind.map(rate_8)).fillna(0).where(pseudo_is_top, 0)\n\n    # -----------------------------------------------------------------\n    # 3. Combine (rows with neither firm ID nor pseudo_firm2 get 0)\n    # -----------------------------------------------------------------\n    for c, real, pseudo in [('profits_7_s4', real_7, pseudo_7),\n                            ('profits_8_s4', real_8, pseudo_8)]:\n        df[c] = 0.0\n        df.loc[has_id, c] = real[has_id]\n        df.loc[is_pseudo, c] = pseudo[is_pseudo]\n\n    # -----------------------------------------------------------------\n    # 4. Statistics (aggregate only), before the self-owned subtraction\n    # -----------------------------------------------------------------\n    if show_stats:\n        print(f\"\\n{year} firm profits: {firms['P'].sum():,.0f}\"\n              f\"  ID workers with pseudo_firm2: {df.loc[has_id, 'pseudo_firm2'].notna().mean():.1%}\")\n        for c in PROFIT_COLS:\n            print(f\"  {c}  by ID: {df.loc[has_id, c].sum():,.0f}\"\n                  f\"  by pseudo: {df.loc[is_pseudo, c].sum():,.0f}  recipients: {(df[c] > 0).sum():,}\")\n\n    # -----------------------------------------------------------------\n    # 5. Subtract self-owned income - only from workers who got profits\n    # -----------------------------------------------------------------\n    selfowned = df['selfowned_income_s2'].fillna(0)\n    for c in PROFIT_COLS:\n        got_profit = df[c] > 0\n        df[c] = (df[c] - selfowned.where(got_profit, 0)).fillna(0)\n\n    return df\n\n# In the yearly loop:\ndf = create_profits_current_s4(df, year_int)"
+    },
+    {
+      "name": "profits_8_s4",
+      "definition": "Distributed firm profits (top 10% earners among current workers with positive property income, by wage share)",
+      "type": "capital",
+      "source": "firm data",
+      "notebook": "strategy_4_creates_variables_2.ipynb",
+      "logic": "Each firm's profits are distributed among the top 10% of earners (wages_s2 percentile rank ≥ 0.9; ties at the top all count) among its current workers with property_income_s3 > 0, by wage share within that top group. Only profits_mirsham > 0 is distributed, there is no small-firm rule, and former workers are not included. Workers without a firm ID are treated as working for their whole industry (pseudo_firm2): those with property income and a wage at or above the 90th percentile of the industry's property-income workers with a firm ID get industry profits × own wage / wages of the industry's top group. Industry profits include only firms that have property-income workers with wages, each firm counted once. Workers with neither a firm ID nor an industry get 0. Finally, selfowned_income_s2 is subtracted, only from workers who received profits, so the result can be negative. Definition decided by Tali, Dec 2026. The code creates profits_7_s4 and profits_8_s4 together.",
+      "inputs": [
+        "profits_mirsham",
+        "wages_s2",
+        "property_income_s3",
+        "selfowned_income_s2",
+        "koteret_mis_tik_fic",
+        "pseudo_firm2"
+      ],
+      "code": "PROFIT_COLS = ['profits_7_s4', 'profits_8_s4']\n\ndef safe_div(a, b):\n    \"\"\"a / b, with 0 where b is 0 or missing.\"\"\"\n    return (a / b.replace(0, np.nan)).fillna(0)\n\ndef create_profits_current_s4(df_year, year, show_stats=True):\n\n    df = df_year.copy()\n\n    w         = df['wages_s2'].fillna(0)\n    has_prop  = df['property_income_s3'].fillna(0) > 0\n    has_id    = df['koteret_mis_tik_fic'].notna()\n    is_pseudo = ~has_id & df['pseudo_firm2'].notna()\n\n    # Firm profits: positive only\n    P = df['profits_mirsham'].fillna(0)\n    P = P.where(P > 0, 0)\n\n    # -----------------------------------------------------------------\n    # 1. Workers WITH firm ID - distribute their own firm's profits\n    #    (grouped by koteret_mis_tik_fic, not firm_id, so pseudo codes\n    #     can never mix with real firm IDs)\n    # -----------------------------------------------------------------\n    firm = df['koteret_mis_tik_fic']\n\n    # profits_7_s4: all property-income workers, wage share within the group\n    w_prop      = w.where(has_prop, 0)\n    firm_w_prop = w_prop.groupby(firm).transform('sum')\n    real_7 = (P * safe_div(w, firm_w_prop)).where(has_prop, 0)\n\n    # profits_8_s4: top 10% earners among property-income workers\n    pct = pd.Series(np.nan, index=df.index)\n    prop_rows = has_prop & has_id\n    pct[prop_rows] = (w[prop_rows]\n                      .groupby(firm[prop_rows])\n                      .rank(pct=True, method='max'))\n    is_top = prop_rows & (pct >= 0.9)\n    w_top      = w.where(is_top, 0)\n    firm_w_top = w_top.groupby(firm).transform('sum')\n    real_8 = (P * safe_div(w, firm_w_top)).where(is_top, 0)\n\n    # -----------------------------------------------------------------\n    # 2. The industry as the firm of workers without firm ID\n    #    (built from firms WITH ID; each firm's profit counted once)\n    # -----------------------------------------------------------------\n    ind = df['pseudo_firm2']\n    # one industry per firm (its first non-missing pseudo_firm2), for all its workers\n    ind = ind.groupby(firm).transform('first').where(has_id, ind)\n    firms = pd.DataFrame({\n        'koteret': firm, 'ind': ind, 'P': P, 'w_prop': firm_w_prop,\n    })[has_id].drop_duplicates('koteret')\n\n    # Profit of the \"industry firm\": firms that have property-income workers\n    ind_profit = firms[firms['w_prop'] > 0].groupby('ind')['P'].sum()\n\n    # profits_7_s4: share of the industry's property-income wages\n    ind_w_prop = w[prop_rows].groupby(ind[prop_rows]).sum()\n    rate_7 = safe_div(ind_profit, ind_w_prop)\n    pseudo_7 = (w * ind.map(rate_7)).fillna(0).where(has_prop, 0)\n\n    # profits_8_s4: top 10% of the industry's property-income workers\n    ind_cutoff = w[prop_rows].groupby(ind[prop_rows]).quantile(0.9)\n    in_ind_top = prop_rows & (w >= ind.map(ind_cutoff))\n    ind_w_top  = w[in_ind_top].groupby(ind[in_ind_top]).sum()\n    rate_8 = safe_div(ind_profit, ind_w_top)\n    pseudo_is_top = has_prop & (w >= ind.map(ind_cutoff))\n    pseudo_8 = (w * ind.map(rate_8)).fillna(0).where(pseudo_is_top, 0)\n\n    # -----------------------------------------------------------------\n    # 3. Combine (rows with neither firm ID nor pseudo_firm2 get 0)\n    # -----------------------------------------------------------------\n    for c, real, pseudo in [('profits_7_s4', real_7, pseudo_7),\n                            ('profits_8_s4', real_8, pseudo_8)]:\n        df[c] = 0.0\n        df.loc[has_id, c] = real[has_id]\n        df.loc[is_pseudo, c] = pseudo[is_pseudo]\n\n    # -----------------------------------------------------------------\n    # 4. Statistics (aggregate only), before the self-owned subtraction\n    # -----------------------------------------------------------------\n    if show_stats:\n        print(f\"\\n{year} firm profits: {firms['P'].sum():,.0f}\"\n              f\"  ID workers with pseudo_firm2: {df.loc[has_id, 'pseudo_firm2'].notna().mean():.1%}\")\n        for c in PROFIT_COLS:\n            print(f\"  {c}  by ID: {df.loc[has_id, c].sum():,.0f}\"\n                  f\"  by pseudo: {df.loc[is_pseudo, c].sum():,.0f}  recipients: {(df[c] > 0).sum():,}\")\n\n    # -----------------------------------------------------------------\n    # 5. Subtract self-owned income - only from workers who got profits\n    # -----------------------------------------------------------------\n    selfowned = df['selfowned_income_s2'].fillna(0)\n    for c in PROFIT_COLS:\n        got_profit = df[c] > 0\n        df[c] = (df[c] - selfowned.where(got_profit, 0)).fillna(0)\n\n    return df\n\n# In the yearly loop:\ndf = create_profits_current_s4(df, year_int)"
     },
     {
       "name": "capital_income_4_s4",
@@ -798,13 +838,42 @@
       "type": "capital",
       "source": "tbl_hahnsotpratt87_21, tbl_source, firm data",
       "notebook": "strategy_4_creates_variables_2.ipynb",
-      "logic": "Sum of property_income_s3, profits_6_s4, and selfowned_income_s2.",
+      "logic": "No longer created (Dec 2026); replaced by capital_income_6_s4 and capital_income_7_s4. Previous construction: Sum of property_income_s3, profits_6_s4, and selfowned_income_s2.",
       "inputs": [
         "property_income_s3",
         "profits_6_s4",
         "selfowned_income_s2"
       ],
-      "code": "df['capital_income_5_s4'] = df[[\n    'property_income_s3',\n    'profits_6_s4',\n    'selfowned_income_s2'\n]].sum(axis=1, min_count=1)\ndf['capital_income_5_s4'] = (\n    df['capital_income_5_s4'].fillna(0)\n)"
+      "code": "df['capital_income_5_s4'] = df[[\n    'property_income_s3',\n    'profits_6_s4',\n    'selfowned_income_s2'\n]].sum(axis=1, min_count=1)\ndf['capital_income_5_s4'] = (\n    df['capital_income_5_s4'].fillna(0)\n)",
+      "tag": "replaced"
+    },
+    {
+      "name": "capital_income_6_s4",
+      "definition": "Capital income including distributed profits (property + profits_7 + self-owned)",
+      "type": "capital",
+      "source": "tbl_hahnsotpratt87_21, tbl_source, firm data",
+      "notebook": "strategy_4_creates_variables_2.ipynb",
+      "logic": "Sum of property_income_s3, profits_7_s4, and selfowned_income_s2. Missing filled with 0.",
+      "inputs": [
+        "property_income_s3",
+        "profits_7_s4",
+        "selfowned_income_s2"
+      ],
+      "code": "df['capital_income_6_s4'] = df[[\n    'property_income_s3',\n    'profits_7_s4',\n    'selfowned_income_s2'\n]].sum(axis=1, min_count=1)\ndf['capital_income_6_s4'] = (\n    df['capital_income_6_s4'].fillna(0)\n)"
+    },
+    {
+      "name": "capital_income_7_s4",
+      "definition": "Capital income including distributed profits (property + profits_8 + self-owned)",
+      "type": "capital",
+      "source": "tbl_hahnsotpratt87_21, tbl_source, firm data",
+      "notebook": "strategy_4_creates_variables_2.ipynb",
+      "logic": "Sum of property_income_s3, profits_8_s4, and selfowned_income_s2. Missing filled with 0.",
+      "inputs": [
+        "property_income_s3",
+        "profits_8_s4",
+        "selfowned_income_s2"
+      ],
+      "code": "df['capital_income_7_s4'] = df[[\n    'property_income_s3',\n    'profits_8_s4',\n    'selfowned_income_s2'\n]].sum(axis=1, min_count=1)\ndf['capital_income_7_s4'] = (\n    df['capital_income_7_s4'].fillna(0)\n)"
     },
     {
       "name": "total_income_2_s4",
@@ -839,7 +908,7 @@
       "type": "wage, capital",
       "source": "tbl_hahnsotpratt87_21, tbl_misrot27_21, firm data",
       "notebook": "strategy_4_creates_variables_2.ipynb",
-      "logic": "Sum of labor_income_s4, property_income_s3, business_income_s2, selfowned_income_s2, and profits_6_s4.",
+      "logic": "No longer created (Dec 2026); replaced by total_income_7_s4 and total_income_8_s4. Previous construction: Sum of labor_income_s4, property_income_s3, business_income_s2, selfowned_income_s2, and profits_6_s4.",
       "inputs": [
         "labor_income_s4",
         "property_income_s3",
@@ -847,7 +916,8 @@
         "selfowned_income_s2",
         "profits_6_s4"
       ],
-      "code": "df['total_income_5_s4'] = df[[\n    'labor_income_s4',\n    'property_income_s3',\n    'business_income_s2',\n    'selfowned_income_s2',\n    'profits_6_s4'\n]].sum(axis=1, min_count=1)\ndf['total_income_5_s4'] = (\n    df['total_income_5_s4'].fillna(0)\n)"
+      "code": "df['total_income_5_s4'] = df[[\n    'labor_income_s4',\n    'property_income_s3',\n    'business_income_s2',\n    'selfowned_income_s2',\n    'profits_6_s4'\n]].sum(axis=1, min_count=1)\ndf['total_income_5_s4'] = (\n    df['total_income_5_s4'].fillna(0)\n)",
+      "tag": "replaced"
     },
     {
       "name": "total_income_6_s4",
@@ -855,7 +925,7 @@
       "type": "wage, capital",
       "source": "tbl_hahnsotpratt87_21, tbl_misrot27_21, firm data",
       "notebook": "strategy_4_creates_variables_2.ipynb",
-      "logic": "Sum of labor_income_s4, property_income_s3, business_income_s2, selfowned_income_s2, profits_6_s4, and income_nonfilers_s4.",
+      "logic": "No longer created (Dec 2026); replaced by total_income_9_s4 and total_income_10_s4. Previous construction: Sum of labor_income_s4, property_income_s3, business_income_s2, selfowned_income_s2, profits_6_s4, and income_nonfilers_s4.",
       "inputs": [
         "labor_income_s4",
         "property_income_s3",
@@ -864,7 +934,74 @@
         "profits_6_s4",
         "income_nonfilers_s4"
       ],
-      "code": "df['total_income_6_s4'] = df[[\n    'labor_income_s4',\n    'property_income_s3',\n    'business_income_s2',\n    'selfowned_income_s2',\n    'profits_6_s4',\n    'income_nonfilers_s4'\n]].sum(axis=1, min_count=1)\ndf['total_income_6_s4'] = (\n    df['total_income_6_s4'].fillna(0)\n)"
+      "code": "df['total_income_6_s4'] = df[[\n    'labor_income_s4',\n    'property_income_s3',\n    'business_income_s2',\n    'selfowned_income_s2',\n    'profits_6_s4',\n    'income_nonfilers_s4'\n]].sum(axis=1, min_count=1)\ndf['total_income_6_s4'] = (\n    df['total_income_6_s4'].fillna(0)\n)",
+      "tag": "replaced"
+    },
+    {
+      "name": "total_income_7_s4",
+      "definition": "Total income including distributed profits (profits_7)",
+      "type": "wage, capital",
+      "source": "tbl_hahnsotpratt87_21, tbl_misrot27_21, firm data",
+      "notebook": "strategy_4_creates_variables_2.ipynb",
+      "logic": "Sum of labor_income_s4, property_income_s3, business_income_s2, selfowned_income_s2, and profits_7_s4. Missing filled with 0.",
+      "inputs": [
+        "labor_income_s4",
+        "property_income_s3",
+        "business_income_s2",
+        "selfowned_income_s2",
+        "profits_7_s4"
+      ],
+      "code": "df['total_income_7_s4'] = df[[\n    'labor_income_s4',\n    'property_income_s3',\n    'business_income_s2',\n    'selfowned_income_s2',\n    'profits_7_s4'\n]].sum(axis=1, min_count=1)\ndf['total_income_7_s4'] = (\n    df['total_income_7_s4'].fillna(0)\n)"
+    },
+    {
+      "name": "total_income_8_s4",
+      "definition": "Total income including distributed profits (profits_8)",
+      "type": "wage, capital",
+      "source": "tbl_hahnsotpratt87_21, tbl_misrot27_21, firm data",
+      "notebook": "strategy_4_creates_variables_2.ipynb",
+      "logic": "Sum of labor_income_s4, property_income_s3, business_income_s2, selfowned_income_s2, and profits_8_s4. Missing filled with 0.",
+      "inputs": [
+        "labor_income_s4",
+        "property_income_s3",
+        "business_income_s2",
+        "selfowned_income_s2",
+        "profits_8_s4"
+      ],
+      "code": "df['total_income_8_s4'] = df[[\n    'labor_income_s4',\n    'property_income_s3',\n    'business_income_s2',\n    'selfowned_income_s2',\n    'profits_8_s4'\n]].sum(axis=1, min_count=1)\ndf['total_income_8_s4'] = (\n    df['total_income_8_s4'].fillna(0)\n)"
+    },
+    {
+      "name": "total_income_9_s4",
+      "definition": "Total income including distributed profits (profits_7) and non-filer imputation",
+      "type": "wage, capital",
+      "source": "tbl_hahnsotpratt87_21, tbl_misrot27_21, firm data",
+      "notebook": "strategy_4_creates_variables_2.ipynb",
+      "logic": "Sum of labor_income_s4, property_income_s3, business_income_s2, selfowned_income_s2, profits_7_s4, and income_nonfilers_s4. Missing filled with 0.",
+      "inputs": [
+        "labor_income_s4",
+        "property_income_s3",
+        "business_income_s2",
+        "selfowned_income_s2",
+        "profits_7_s4",
+        "income_nonfilers_s4"
+      ],
+      "code": "df['total_income_9_s4'] = df[[\n    'labor_income_s4',\n    'property_income_s3',\n    'business_income_s2',\n    'selfowned_income_s2',\n    'profits_7_s4',\n    'income_nonfilers_s4'\n]].sum(axis=1, min_count=1)\ndf['total_income_9_s4'] = (\n    df['total_income_9_s4'].fillna(0)\n)"
+    },
+    {
+      "name": "total_income_10_s4",
+      "definition": "Total income including distributed profits (profits_8) and non-filer imputation",
+      "type": "wage, capital",
+      "source": "tbl_hahnsotpratt87_21, tbl_misrot27_21, firm data",
+      "notebook": "strategy_4_creates_variables_2.ipynb",
+      "logic": "Sum of labor_income_s4, property_income_s3, business_income_s2, selfowned_income_s2, profits_8_s4, and income_nonfilers_s4. Missing filled with 0.",
+      "inputs": [
+        "labor_income_s4",
+        "property_income_s3",
+        "business_income_s2",
+        "selfowned_income_s2",
+        "profits_8_s4",
+        "income_nonfilers_s4"
+      ],
+      "code": "df['total_income_10_s4'] = df[[\n    'labor_income_s4',\n    'property_income_s3',\n    'business_income_s2',\n    'selfowned_income_s2',\n    'profits_8_s4',\n    'income_nonfilers_s4'\n]].sum(axis=1, min_count=1)\ndf['total_income_10_s4'] = (\n    df['total_income_10_s4'].fillna(0)\n)"
     },
     {
       "name": "labor_premium",
